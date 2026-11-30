@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## Version 3.14.4
+
+Released 2026-11-30.
 
 ### Extractors
 
