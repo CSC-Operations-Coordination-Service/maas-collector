@@ -42,6 +42,7 @@ maas-collector is the component that ingest data files into MAAS raw database fo
   - [Log Extractor](logextractor)
   - [CSV Extractor](csvextractor)
   - [Excel XLSX Extractor](xlsxextractor)
+  - [Void Extractor](voidextractor)
 - [License](license)
 - [Authors](authors)
 - [Changelog](changelog)

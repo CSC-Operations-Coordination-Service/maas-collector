@@ -22,6 +22,7 @@ from functools import cached_property
 
 from maas_collector.backup import instanciate_collector_backup
 from maas_collector.backup.backup import OK
+from maas_collector.backup.backup import BackupReport
 from maas_collector.backup.backup import CollectorBackupConfiguration
 from maas_collector.backup.named import (
     SECRET_FIELDS,
@@ -89,7 +90,31 @@ TRANSFER_FAILED_EXIT_CODE = next(
 # parses to tell the operator how many documents were not requested
 TRANSFER_FAILURE_FORMAT = "transfer requests failed: {count} documents"
 
-TRANSFER_FAILURE_LINE = re.compile(r"transfer requests failed: (?P<count>\d+) documents")
+TRANSFER_FAILURE_LINE = re.compile(
+    r"transfer requests failed: (?P<count>\d+) documents"
+)
+
+
+class DownloadError(ValueError):
+    """a product download answered with a non 2xx status: the error_type of its KO
+    report. A network error keeps the class name of the requests exception.
+
+    A ValueError, which the odata collector raised before it existed."""
+
+
+@dataclasses.dataclass(frozen=True)
+class DownloadedProduct:
+    """the product a downloaded file comes from.
+
+    Stamped as product_id and product_name on the backup reports of every file of
+    the product: the members of an archive have other names than the archive, and
+    the archive itself is deleted once unpacked, so without it a search on the
+    product name finds no report.
+    """
+
+    product_id: str = ""
+
+    product_name: str = ""
 
 
 # collector classes need many attributes
@@ -740,8 +765,12 @@ class FileCollector(CredentialMixin):
         report_folder="",
         iter_callback=None,
         extra_fields: dict = None,
+        product: DownloadedProduct = None,
     ) -> None:
-        """collect raw data from file and write to raw data database"""
+        """collect raw data from file and write to raw data database
+
+        product, for a downloaded file, is stamped on its backup reports.
+        """
         # shortcut for logging
         document_class_name = config.model.__name__
 
@@ -861,7 +890,9 @@ class FileCollector(CredentialMixin):
 
             # Should we backup all ?
             if config.backup:
-                self.backup_and_report(config, path, report_name, report_folder)
+                self.backup_and_report(
+                    config, path, report_name, report_folder, product=product
+                )
 
             self.action_iterator_errors = self._action_iterator.action_iterator_errors
             self._action_iterator = None
@@ -931,7 +962,12 @@ class FileCollector(CredentialMixin):
         return block
 
     def backup_and_report(
-        self, config, path: str, report_name: str = "", report_folder: str = ""
+        self,
+        config,
+        path: str,
+        report_name: str = "",
+        report_folder: str = "",
+        product: DownloadedProduct = None,
     ) -> None:
         """backup an ingested file and store one report per transfer.
 
@@ -945,6 +981,8 @@ class FileCollector(CredentialMixin):
             path (str): local path of the ingested file
             report_name (str): name of the ingested file
             report_folder (str): folder of the ingested file
+            product (DownloadedProduct, optional): the product the file was
+                downloaded from, stamped on every report
         """
         reports = []
 
@@ -980,6 +1018,31 @@ class FileCollector(CredentialMixin):
         if not reports or config.backup_report_model is None:
             return
 
+        if product is not None:
+            for report in reports:
+                report.product_id = product.product_id
+                report.product_name = product.product_name
+
+        self.write_backup_reports(config, reports, report_name, report_folder, path)
+
+    def write_backup_reports(
+        self,
+        config,
+        reports: list,
+        report_name: str = "",
+        report_folder: str = "",
+        path: str = "",
+    ) -> None:
+        """store reports in the backup report model of config; never raises
+
+        Args:
+            config (FileCollectorConfiguration): ingestion config, with a
+                backup_report_model
+            reports (list[BackupReport]): the reports
+            report_name (str): name of the ingested file
+            report_folder (str): folder of the ingested file
+            path (str): what the error log names
+        """
         try:
             BackupReportWriter(config.backup_report_model).write(
                 reports, report_name=report_name, report_folder=report_folder
@@ -993,6 +1056,84 @@ class FileCollector(CredentialMixin):
             )
             self.logger.exception(error)
         # pylint: enable=W0703
+
+    def report_failed_download(
+        self,
+        configs: list,
+        product: DownloadedProduct,
+        error: BaseException,
+        start_time: datetime.datetime,
+    ) -> None:
+        """store a KO report for a product that could not be downloaded; never raises
+
+        A file that is never downloaded is never backed up, and before this only the
+        logs said so. Like a failed transfer of the download manager, it becomes one
+        KO report per destination, for each configuration that would have backed the
+        product up and stores its reports: destination_path stays empty, as nothing
+        was written. A configuration without backup or without report_model gets
+        none.
+
+        The backup is built without its credential entry: nothing is sent, so a
+        failed download is reported even when the keys are missing.
+
+        Args:
+            configs (list[FileCollectorConfiguration]): the configurations that
+                match the product name
+            product (DownloadedProduct): the product
+            error (BaseException): why the download failed
+            start_time (datetime.datetime): when the download started
+        """
+        end_time = datetime.datetime.now(tz=datetime.UTC)
+
+        for config in configs:
+            if (
+                not isinstance(config.backup, dict)
+                or config.backup_report_model is None
+            ):
+                continue
+
+            try:
+                block = copy.deepcopy(config.backup)
+                block["backup_name"] = config.backup_name
+
+                backup = instanciate_collector_backup(block)
+
+                reports = []
+
+                for destination in backup.destinations:
+                    report = backup.new_report(
+                        config, product.product_name, destination, ""
+                    )
+                    report.source_path = ""
+                    report.product_id = product.product_id
+                    report.product_name = product.product_name
+                    report.start_time = start_time
+                    report.end_time = end_time
+                    report.duration = (end_time - start_time).total_seconds()
+                    report.status = "KO"
+                    report.error_type = type(error).__name__
+                    report.details = str(error)[: BackupReport.DETAILS_MAX_LENGTH]
+                    reports.append(report)
+
+            # catch broad exception: failing to report is not failing to download,
+            # and the download error is what the caller raises next
+            # pylint: disable=W0703
+            except Exception as report_error:
+                self.logger.error(
+                    "Cannot report the failed download of %s for %s",
+                    product.product_name,
+                    config.interface_name,
+                )
+                self.logger.exception(report_error)
+                continue
+            # pylint: enable=W0703
+
+            self.write_backup_reports(
+                config,
+                reports,
+                report_name=product.product_name,
+                path=product.product_name,
+            )
 
     def ingest(
         self,
