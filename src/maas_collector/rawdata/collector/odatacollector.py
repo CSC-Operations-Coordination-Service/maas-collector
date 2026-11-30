@@ -5,6 +5,7 @@ import datetime
 import fnmatch
 import os
 import typing
+import requests
 from requests.adapters import HTTPAdapter, Retry
 
 
@@ -22,7 +23,11 @@ from maas_collector.rawdata.collector.journal import (
     CollectorJournal,
 )
 
-from maas_collector.rawdata.collector.filecollector import FileCollectorConfiguration
+from maas_collector.rawdata.collector.filecollector import (
+    DownloadError,
+    DownloadedProduct,
+    FileCollectorConfiguration,
+)
 
 
 from maas_collector.rawdata.collector.odata.v3impl import ODataQueryV3Implementation
@@ -255,16 +260,18 @@ class ODataCollector(HttpCollector, HttpMixin):
         """collect raw data from file downloaded and write to raw data database
 
         Args:
-            result_download_files (list): list of download files
+            result_download_files (list): (path, config) or (path, config,
+                DownloadedProduct) of each downloaded file
         Raises:
             RuntimeError: _description_
         """
-        for file_path, config_download in result_download_files:
+        for file_path, config_download, *product in result_download_files:
             try:
                 self.extract_from_file(
                     file_path,
                     config_download,
                     report_name=os.path.basename(file_path),
+                    product=product[0] if product else None,
                 )
 
                 self.on_ingest_success(file_path, config_download)
@@ -344,31 +351,25 @@ class ODataCollector(HttpCollector, HttpMixin):
 
         headers = authentication.get_headers()
 
-        for name, url in url_list:
+        for name, url, *product_id in url_list:
             self.logger.debug("Download file in odata interface : %s", url)
             self.logger.debug("url_list name %s", name)
             self.logger.debug("url_list url %s", url)
 
-            # Get file product
-            response = http_session.get(
-                url, headers=headers, timeout=self.http_config.timeout
+            product = DownloadedProduct(
+                product_id=product_id[0] if product_id else "", product_name=name
             )
 
-            if not 200 <= response.status_code < 300:
-                # serious problem
-                self.logger.error(
-                    "Error querying %s %d: %s",
-                    url,
-                    response.status_code,
-                    response.content,
-                )
-                raise ValueError(f"Error querying {url}")
+            config_download_list = self.get_configurations(name)
+
+            response = self.odata_get_product(
+                http_session, url, headers, product, config_download_list
+            )
 
             # put data in file at working_directory
             filepath = os.path.join(working_directory, name)
 
             # -- Common behaviour
-            config_download_list = self.get_configurations(name)
             self.logger.debug("Filepath :%s", filepath)
             self.logger.debug("config download list :%s", config_download_list)
             for config_download in config_download_list:
@@ -392,7 +393,9 @@ class ODataCollector(HttpCollector, HttpMixin):
                     self.logger.debug("extract_files :%s", extract_files)
 
                     for path_file in extract_files:
-                        extract_files_and_config.append((path_file, config_download))
+                        extract_files_and_config.append(
+                            (path_file, config_download, product)
+                        )
 
                     # remove tgz
                     os.remove(filepath)
@@ -406,15 +409,70 @@ class ODataCollector(HttpCollector, HttpMixin):
                     )
 
                     for path_file in extract_files:
-                        extract_files_and_config.append((path_file, config_download))
+                        extract_files_and_config.append(
+                            (path_file, config_download, product)
+                        )
                     # remove zip
                     os.remove(filepath)
                 else:
                     self.logger.debug("Ext == %s", ext)
 
-                    extract_files_and_config.append((filepath, config_download))
+                    extract_files_and_config.append(
+                        (filepath, config_download, product)
+                    )
 
         return extract_files_and_config
+
+    # pylint: disable=R0913
+    def odata_get_product(
+        self, http_session, url: str, headers: dict, product, configs: list
+    ):
+        """GET the content of a product; a failure is reported, then raised
+
+        Args:
+            http_session (Session): http session
+            url (str): the $value url of the product
+            headers (dict): authentication headers
+            product (DownloadedProduct): the product
+            configs (list): the configurations matching its name, which get a KO
+                report when the download fails
+
+        Raises:
+            DownloadError: the answer is not a 2xx (a ValueError, as before)
+            requests.RequestException: the request itself failed
+
+        Returns:
+            Response: the answer
+        """
+        start_time = datetime.datetime.now(tz=datetime.UTC)
+
+        try:
+            response = http_session.get(
+                url, headers=headers, timeout=self.http_config.timeout
+            )
+        except requests.RequestException as error:
+            self.logger.error("Cannot download %s: %s", product.product_name, error)
+            self.report_failed_download(configs, product, error, start_time)
+            raise
+
+        if not 200 <= response.status_code < 300:
+            # serious problem
+            self.logger.error(
+                "Error querying %s %d: %s",
+                url,
+                response.status_code,
+                response.content,
+            )
+            body = response.content[:500]
+            if isinstance(body, bytes):
+                body = body.decode("utf-8", errors="replace")
+            error = DownloadError(
+                f"Error querying {url}: HTTP {response.status_code}: {body}"
+            )
+            self.report_failed_download(configs, product, error, start_time)
+            raise error
+
+        return response
 
     def match_file_pattern_with_product_name(self, data, config, file_pattern) -> list:
         """Match product names in the given data against a file pattern and return a list of matched names and URLs.
@@ -437,6 +495,8 @@ class ODataCollector(HttpCollector, HttpMixin):
                     (
                         product["Name"],
                         self.get_product_url(config, product),
+                        # stamped on the backup reports of its files
+                        product["Id"],
                     )
                 )
         return url_list

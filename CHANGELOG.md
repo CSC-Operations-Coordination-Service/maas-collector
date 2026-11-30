@@ -1,5 +1,41 @@
 # Changelog
 
+## Version 3.14.4
+
+Released 2026-11-30.
+
+### Extractors
+
+- `VoidExtractor`: extracts nothing and never opens the file, for an entry that only
+  backs its files up. A binary file is backed up too, and the run does not fail. An
+  entry without `extractor` loads, but its extraction fails with an `AttributeError`
+  after the backup, which fails the run and skips the later members of an archive.
+
+### Backup reports
+
+- The odata collector stamps the downloaded product on the backup reports of its files:
+  `product_id` (catalogue `Id`) and `product_name`. The members of an archive are found
+  from the name of the archive, which is deleted once unpacked.
+- A product the odata collector cannot download (HTTP status outside 2xx, network
+  error) gives one `KO` backup report per destination, for each matching entry whose
+  backup has a `report_model`: `error_type` `DownloadError` or the `requests` exception,
+  empty `destination_path`. Before, only the logs said so. The error is still raised,
+  so the run fails and the product is downloaded again by the next one. Not done by
+  the mpip collector.
+
+## Version 3.14.3
+
+Released 2026-11-26. This entry and the fallback and SonarQube versions came after the
+tag, which was pushed without its release commit.
+
+### Quality disclaimers
+
+- The PDF parser frees each page once read. pdfplumber kept every parsed page until the
+  file was closed: 2.4 GB for the 304 pages of disclaimer #4, and the disclaimer
+  collector was OOM-killed at its 1 GiB limit on every pass (prod, 2026-11-26). Over the
+  427 PDFs, the peak is now 65 MB or less, except #2 (about 780 MB, one page of 96,450
+  vector curves).
+
 ## Version 3.14.2
 
 Released 2026-11-26.

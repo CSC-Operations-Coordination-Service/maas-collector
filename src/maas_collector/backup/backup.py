@@ -67,10 +67,11 @@ class BackupReport:
     """operation that requested the transfer, when there is one"""
 
     product_id: str = ""
-    """identifier of the archived product, for the archive"""
+    """identifier of the archived product, for the archive; of the downloaded product
+    a file comes from, for the odata collector"""
 
     product_name: str = ""
-    """name of the archived product, for the archive"""
+    """name of the archived or downloaded product"""
 
     written_md5: str = ""
     """MD5 of the object written to the destination, for the archive"""
