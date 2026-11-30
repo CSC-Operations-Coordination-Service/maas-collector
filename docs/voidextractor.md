@@ -38,6 +38,11 @@ a custom recollect may override that key for one run.
 The entry still names a `model`, as every entry does. It never receives a document, so
 its index is never created.
 
+With a `report_model` on the backup, each backed up file gives a
+[backup report](backup.md#downloaded-products-odata) that carries the name of the
+downloaded product, and a product that cannot be downloaded gives a `KO` report: the
+only documents such an entry writes.
+
 ## Why not an entry without `extractor`
 
 An entry may omit `extractor`: it loads, with no extractor. But the extraction then fails

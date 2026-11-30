@@ -246,8 +246,8 @@ The model shall declare these fields:
 | `origin` | `Keyword` | `collector` for the file backups, `archive` for the transfer stage of the archive |
 | `backup_name` | `Keyword` | name of the named backup, empty for an inline block |
 | `operation_id` | `Keyword` | operation that requested the transfer, empty for the file backups |
-| `product_id` | `Keyword` | archived product, empty for the file backups |
-| `product_name` | `Keyword` | archived product name, empty for the file backups |
+| `product_id` | `Keyword` | archived product; for a file an odata collector downloaded, the product it comes from; empty otherwise |
+| `product_name` | `Keyword` | name of that product |
 | `written_md5` | `Keyword` | MD5 of the object written, empty for the file backups |
 | `catalogue_checksum` | `Keyword` | checksum announced by the catalogue, empty for the file backups |
 
@@ -265,6 +265,29 @@ Notes:
   an ingestion appends new documents instead of overwriting the previous ones.
 - **Reporting never breaks an ingestion.** A transport error is turned into a `KO`
   document, and a failure to store the reports themselves is logged and swallowed.
+
+### Downloaded products (odata)
+
+The odata collector downloads the products its `download_file_pattern` matches, and
+hands each file to the entries matching its name (`parent_file_pattern`). Two things
+come with that:
+
+- **The product on every report.** The reports of every file of a product carry its
+  `product_id` (the catalogue `Id`) and its `product_name`. For an archive, the members
+  are backed up under their own names and the archive is deleted once unpacked:
+  `product_name` is what finds them from the name of the archive.
+- **A failed download is reported.** A download that answers outside 2xx, or that fails
+  on the network, gives one `KO` document per destination, for each entry matching the
+  product name whose backup has a `report_model`, like a failed transfer of the download
+  manager. `error_type` is `DownloadError` for an HTTP status (its code and the start of
+  the body are in `details`) and the class name of the `requests` exception otherwise
+  (`ConnectionError`, `ReadTimeout`...). `filename` is the product name and
+  `destination_path` stays empty: nothing was written. The report needs no S3 key.
+  The download error is still raised, as before: the interface run fails, its journal
+  does not move, and the next run downloads the product again. Each failing run writes
+  new `KO` documents.
+
+The mpip collector, which has its own download code, does neither.
 
 ## Improvments
 
