@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Extractors
+
+- `VoidExtractor`: extracts nothing and never opens the file, for an entry that only
+  backs its files up. A binary file is backed up too, and the run does not fail. An
+  entry without `extractor` loads, but its extraction fails with an `AttributeError`
+  after the backup, which fails the run and skips the later members of an archive.
+
 ## Version 3.14.3
 
 Released 2026-11-26. This entry and the fallback and SonarQube versions came after the

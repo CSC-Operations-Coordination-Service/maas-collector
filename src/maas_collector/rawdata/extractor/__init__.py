@@ -7,6 +7,7 @@ from .csv import CSVExtractor
 from .json import JSONExtractor
 from .json_extended import JSONExtractorExtended
 from .log import LogExtractor
+from .void import VoidExtractor
 from .xml import XMLExtractor
 from .xlsx import XLSXExtractor
 from .xlsx import XLSXColumnExtractor

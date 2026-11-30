@@ -128,6 +128,12 @@ Not implemented: instanciating it raises `NotImplementedError`.
 }
 ```
 
+## An entry that only backs up
+
+To back files up without extracting anything from them, give the entry the
+[`VoidExtractor`](voidextractor): it publishes no document and never reads the file,
+so a binary file is backed up too.
+
 ## Named backups
 
 A backup can be defined once, by a name, and shared by several entries. A configuration
