@@ -9,6 +9,8 @@
   regular expression of the links, with a `name` group (the file name) and a `date`
   group (YYYYMMDD): a run collects the files dated from 7 days before its last collect,
   and a replay those of its window. Used for the ESA Sentinel-1/2 acquisition plans.
+  A file that cannot be downloaded is logged and skipped, and the newer ones are still
+  collected; the next runs try it again while it is in the 7-day window.
 
 ### Journal
 

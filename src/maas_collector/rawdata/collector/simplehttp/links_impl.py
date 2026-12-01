@@ -4,6 +4,8 @@ import datetime
 import re
 from urllib.parse import urljoin
 
+from requests import RequestException
+
 from maas_collector.rawdata.collector.simplehttp.query_strategy import (
     AbstractSimpleHttpQueryStrategy,
 )
@@ -36,14 +38,27 @@ class SimpleHttpLinksImplementation(AbstractSimpleHttpQueryStrategy):
             if start <= match["date"] <= end
         }
 
-        self.names = list(links)
+        # names of the files yielded so far: get_filename(page) is the page-th of them
+        self.names = []
 
         self.logger.info(
             "[%s] %d files to collect since %s", self.interface_name, len(links), start
         )
 
-        for url in links.values():
-            yield self._get(url).content
+        for name, url in links.items():
+            # a dead link must not stop the newer files: the run would fail at it again
+            # as long as the page lists it. Skipped, it is tried again by the next runs
+            # while it is in the LOOKBACK window
+            try:
+                content = self._get(url).content
+            except RequestException as error:
+                self.logger.error(
+                    "[%s] Skipping %s: %s", self.interface_name, url, error
+                )
+                continue
+
+            self.names.append(name)
+            yield content
 
     def get_filename(self, page: int) -> str:
         return self.names[page]

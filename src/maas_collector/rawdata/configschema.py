@@ -103,6 +103,11 @@ CATALOG: dict[str, dict] = {
         "remote_query", "OData protocol version (legacy name of protocol_version)"
     ),
     "protocol_version": _entry("remote_query", "protocol version of the service"),
+    "link_pattern": _entry(
+        "remote_query",
+        "SimpleHttp links mode: regular expression of the links of the page, with a"
+        " name and a date (YYYYMMDD) group",
+    ),
     "odata_entities": _entry("remote_query", "OData entity set that is queried"),
     "odata_entity_location": _entry(
         "remote_query", "path of the OData service below the URL"
@@ -227,6 +232,9 @@ CATALOG: dict[str, dict] = {
     ),
     "archive": _entry(
         "archive", "where and how the products of the interface are archived"
+    ),
+    "journal_index": _entry(
+        "monitoring", "index of the collector journal entry, empty for the default"
     ),
     "no_probe": _entry("monitoring", "true to leave the interface out of the probes"),
 }

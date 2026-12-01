@@ -4,6 +4,8 @@ import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import requests
+
 from maas_collector.rawdata.collector.simplehttp.links_impl import (
     SimpleHttpLinksImplementation,
 )
@@ -18,11 +20,7 @@ PAGE = """
 """
 
 
-def test_yields_the_linked_files_from_the_last_collect():
-    session = MagicMock()
-    session.get.side_effect = lambda url, **_: SimpleNamespace(
-        text=PAGE, content=url.encode(), raise_for_status=lambda: None
-    )
+def _query(session):
     config = SimpleNamespace(
         interface_name="PLANS",
         product_url="https://site.test/plans",
@@ -42,7 +40,15 @@ def test_yields_the_linked_files_from_the_last_collect():
     end = datetime.datetime(2026, 11, 23, tzinfo=datetime.UTC)
     collector = SimpleNamespace(http_config=SimpleNamespace(timeout=10))
 
-    query = SimpleHttpLinksImplementation(collector, config, session, None, end, journal)
+    return SimpleHttpLinksImplementation(collector, config, session, None, end, journal)
+
+
+def test_yields_the_linked_files_from_the_last_collect():
+    session = MagicMock()
+    session.get.side_effect = lambda url, **_: SimpleNamespace(
+        text=PAGE, content=url.encode(), raise_for_status=lambda: None
+    )
+    query = _query(session)
 
     files = list(query)
 
@@ -52,3 +58,26 @@ def test_yields_the_linked_files_from_the_last_collect():
         b"https://site.test/documents/d/sentinel/s1a_mp_user_20261112t100000_20261201t100000",
     ]
     assert query.get_filename(0) == "s1c_mp_user_20261110t100000_20261130t100000"
+
+
+def test_a_dead_link_does_not_stop_the_newer_files():
+    def get(url, **_):
+        def raise_for_status():
+            if url.endswith("s1c_mp_user_20261110t100000_20261130t100000"):
+                raise requests.HTTPError("404 Client Error")
+
+        return SimpleNamespace(
+            text=PAGE, content=url.encode(), raise_for_status=raise_for_status
+        )
+
+    session = MagicMock()
+    session.get.side_effect = get
+    query = _query(session)
+
+    files = list(query)
+
+    # the oldest file is dead: the newer one is still collected, under its own name
+    assert files == [
+        b"https://site.test/documents/d/sentinel/s1a_mp_user_20261112t100000_20261201t100000",
+    ]
+    assert query.get_filename(0) == "s1a_mp_user_20261112t100000_20261201t100000"

@@ -98,7 +98,10 @@ class CollectorJournal:
     @property
     def index(self):
         """journal index: the configuration's journal_index, else the document's"""
-        return getattr(self.config, "journal_index", None) or self.DOCUMENT_CLASS._index._name
+        return (
+            getattr(self.config, "journal_index", None)
+            or self.DOCUMENT_CLASS._index._name
+        )
 
     @last_date.setter
     def last_date(self, last_date):
