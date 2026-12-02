@@ -22,6 +22,17 @@
   `maas-collector-journal`), so that a project can keep its own journal. Replays keep
   `maas-collector-replay-journal`.
 
+## Version 3.14.5
+
+Released 2026-12-02.
+
+### Collectors
+
+- The odata, mpip and ftp collectors extract only the regular files of an archive (tar and zip).
+  A directory entry matched by `file_pattern` (`"*"` for an entry that takes every member)
+  was handed to the extraction: its backup failed and the cleanup's `os.remove` failed the
+  run, skipping the later members.
+
 ## Version 3.14.4
 
 Released 2026-11-30.
