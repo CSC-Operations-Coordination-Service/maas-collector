@@ -1,4 +1,5 @@
 """Extract archive file tgz"""
+
 import os
 import tarfile
 import zipfile
@@ -24,6 +25,12 @@ def extract_files_in_tar(logger, tar_url, extract_path=".", pattern_file="*") ->
 
             # Extract file filtered with pattern file
             for member in tar_fd.getmembers():
+
+                # regular files only: a directory, a link or a device matched by a
+                # broad pattern ("*") would be handed to the extraction, whose
+                # backup cannot send it and whose cleanup (os.remove) fails the run
+                if not member.isfile():
+                    continue
 
                 if fnmatch.fnmatch(member.name, pattern_file):
                     tar_fd.extract(member, path=extract_path, set_attrs=False)
@@ -55,6 +62,10 @@ def extract_files_in_zip(logger, zip_url, extract_path=".", pattern_file="*") ->
         with zipfile.ZipFile(zip_url) as zip_fd:
             # Extract file filtered with pattern file
             for member in zip_fd.namelist():
+
+                # files only, as for a tar: a directory entry ends with a slash
+                if member.endswith("/"):
+                    continue
 
                 if fnmatch.fnmatch(member, pattern_file):
                     zip_fd.extract(member, extract_path)

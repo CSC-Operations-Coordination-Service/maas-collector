@@ -79,7 +79,7 @@ def fixture_reports(default_connection, boto3):  # pylint: disable=unused-argume
         yield documents
 
 
-def load(tmp_path, backup: dict) -> ODataCollector:
+def load(tmp_path, backup: dict, file_pattern: str = "*.*") -> ODataCollector:
     """a parent entry that downloads the MACP products and a child entry that only
     backs up the members of their archive"""
     conf = tmp_path / "conf"
@@ -113,7 +113,7 @@ def load(tmp_path, backup: dict) -> ODataCollector:
                     {
                         "interface_name": "AUXIP",
                         "parent_file_pattern": "*REP__MACP_*.TGZ",
-                        "file_pattern": "*.*",
+                        "file_pattern": file_pattern,
                         "id_field": "",
                         "routing_key": "",
                         "no_credential": True,
@@ -139,9 +139,13 @@ def load(tmp_path, backup: dict) -> ODataCollector:
     return collector
 
 
-def archive() -> bytes:
+def archive(directory: str = "") -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        if directory:
+            info = tarfile.TarInfo(directory)
+            info.type = tarfile.DIRTYPE
+            tar.addfile(info)
         for name, content in MEMBERS.items():
             info = tarfile.TarInfo(name)
             info.size = len(content)
@@ -241,3 +245,14 @@ def test_a_report_that_cannot_be_stored_does_not_hide_the_download_error(
     ):
         with pytest.raises(DownloadError):
             collect(collector, Mock(status_code=503, content=b""))
+
+
+def test_a_broad_pattern_backs_up_the_files_and_skips_the_directory(reports, tmp_path):
+    """a MACP archive with a directory entry, and an entry that takes every member"""
+    (tmp_path / "backup").mkdir()
+    collector = load(tmp_path, LOCAL | {"directory": str(tmp_path / "backup")}, "*")
+
+    collect(collector, Mock(status_code=200, content=archive("S2C_REP__MACP_0025")))
+
+    assert sorted(report["source_filename"] for report in reports) == ["a.xml", "b.bin"]
+    assert {report["status"] for report in reports} == {"OK"}
