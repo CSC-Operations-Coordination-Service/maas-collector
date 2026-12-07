@@ -13,6 +13,9 @@
   collected; the next runs try it again while it is in the 7-day window.
 - In `"links"` mode the documents' `reportName` is the linked file's name instead of
   `product_url`, so the plan file each one came from (and its date) is known.
+- HTTP collectors apply the configuration's `force_update`: when true, a document
+  extracted again unchanged is still written (e.g. to take the newer file's `reportName`,
+  which the unchanged check ignores).
 
 ### Journal
 

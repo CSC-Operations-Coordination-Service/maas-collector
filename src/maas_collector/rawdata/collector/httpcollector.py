@@ -504,6 +504,7 @@ class HttpCollector(FileCollector, HttpMixin):
                 filepath,
                 config,
                 report_name=self.report_name(config, filename),
+                force_update=config.force_update,
                 iter_callback=iter_callback,
             )
 

@@ -93,3 +93,21 @@ def test_report_name_is_the_linked_file_in_links_mode_only():
     )
     config.protocol_version = "v1"
     assert collector.report_name(config, "page_0") == "https://site.test/plans"
+
+
+def test_a_plan_file_is_extracted_with_its_name_and_the_config_force_update(tmp_path):
+    # force_update: a datatake a newer plan repeats unchanged still gets the newer reportName
+    collector = object.__new__(SimpleHttpCollector)
+    collector.args = SimpleNamespace(working_directory=str(tmp_path))
+    collector.http_config = SimpleNamespace(keep_files=False)
+    collector.logger = MagicMock()
+    collector.extract_from_file = MagicMock()
+    config = SimpleNamespace(
+        protocol_version="links", force_update=True, get_config_product_url=lambda: "https://site.test/plans"
+    )
+
+    collector.save_in_file_and_extract(b"<kml/>", "s1a_mp_user_20261112t100000_20261201t100000", config, None, None)
+
+    kwargs = collector.extract_from_file.call_args.kwargs
+    assert kwargs["report_name"] == "s1a_mp_user_20261112t100000_20261201t100000"
+    assert kwargs["force_update"] is True
