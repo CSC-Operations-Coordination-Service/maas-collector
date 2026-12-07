@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import requests
 
+from maas_collector.rawdata.collector.simplehttpcollector import SimpleHttpCollector
 from maas_collector.rawdata.collector.simplehttp.links_impl import (
     SimpleHttpLinksImplementation,
 )
@@ -81,3 +82,14 @@ def test_a_dead_link_does_not_stop_the_newer_files():
         b"https://site.test/documents/d/sentinel/s1a_mp_user_20261112t100000_20261201t100000",
     ]
     assert query.get_filename(0) == "s1a_mp_user_20261112t100000_20261201t100000"
+
+
+def test_report_name_is_the_linked_file_in_links_mode_only():
+    collector = object.__new__(SimpleHttpCollector)
+    config = SimpleNamespace(protocol_version="links", get_config_product_url=lambda: "https://site.test/plans")
+
+    assert collector.report_name(config, "s1a_mp_user_20261112t100000_20261201t100000") == (
+        "s1a_mp_user_20261112t100000_20261201t100000"
+    )
+    config.protocol_version = "v1"
+    assert collector.report_name(config, "page_0") == "https://site.test/plans"

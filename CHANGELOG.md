@@ -11,6 +11,8 @@
   and a replay those of its window. Used for the ESA Sentinel-1/2 acquisition plans.
   A file that cannot be downloaded is logged and skipped, and the newer ones are still
   collected; the next runs try it again while it is in the 7-day window.
+- In `"links"` mode the documents' `reportName` is the linked file's name instead of
+  `product_url`, so the plan file each one came from (and its date) is known.
 
 ### Journal
 

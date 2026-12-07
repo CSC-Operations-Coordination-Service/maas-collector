@@ -464,6 +464,10 @@ class HttpCollector(FileCollector, HttpMixin):
             http_session (HttpMixin): initialized http session
         """
 
+    def report_name(self, config: HttpCollectorConfiguration, filename: str) -> str:
+        """reportName of the documents extracted from filename: the base url"""
+        return config.get_config_product_url()
+
     def save_in_file_and_extract(
         self,
         data: typing.Union[dict, bytes],
@@ -496,11 +500,10 @@ class HttpCollector(FileCollector, HttpMixin):
                 else:
                     file_desc.write(data)
 
-            # force report name as base url
             self.extract_from_file(
                 filepath,
                 config,
-                report_name=config.get_config_product_url(),
+                report_name=self.report_name(config, filename),
                 iter_callback=iter_callback,
             )
 
