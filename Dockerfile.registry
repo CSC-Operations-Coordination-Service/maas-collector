@@ -41,6 +41,9 @@ WORKDIR /app
 # Each precondition is checked separately so a failure names itself instead of
 # surfacing as an opaque pip exit code. `tr -d` strips a trailing CR, which a
 # secret stored with CRLF line endings would otherwise carry into the URL.
+# setuptools is listed on purpose: the one bundled in the python image vendors
+# jaraco.context 5.3.0 and wheel 0.45.1, both with known vulnerabilities (fixed
+# in the current setuptools). Without --upgrade pip keeps the bundled one.
 RUN --mount=type=secret,id=pip_index_url \
     --mount=type=secret,id=netrc,target=/root/.netrc \
     set -eu; \
@@ -71,10 +74,11 @@ RUN --mount=type=secret,id=pip_index_url \
         echo "       Is mount-pip-index set, and are NEXUS_USERNAME/NEXUS_PASSWORD present?" >&2; \
         exit 1; \
     fi; \
-    pip install --no-cache-dir --no-input \
+    pip install --no-cache-dir --no-input --upgrade \
         --index-url "$index_url" \
         --trusted-host "$index_host" \
-        "maas-collector${PACKAGE_EXTRAS:+[${PACKAGE_EXTRAS}]}==${PACKAGE_VERSION}"
+        "maas-collector${PACKAGE_EXTRAS:+[${PACKAGE_EXTRAS}]}==${PACKAGE_VERSION}" \
+        setuptools
 
 # Run as a non-root user.
 RUN groupadd --system --gid 10001 appuser \
