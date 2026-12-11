@@ -11,7 +11,9 @@
 # an image layer nor in `docker history`.
 #
 ARG PYTHON_VERSION=3.11
-ARG DEBIAN_VERSION=bookworm
+# Debian 13 (trixie), like the maas-cds and maas-operator-backend images: bookworm
+# (OpenSSL 3.0) carried more findings with no fix in its line. Since 3.14.7.
+ARG DEBIAN_VERSION=trixie
 
 FROM python:${PYTHON_VERSION}-slim-${DEBIAN_VERSION} AS runtime
 
@@ -25,9 +27,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# No apt layer on purpose: the CI runner has no direct internet egress, so
-# `apt-get update` cannot reach deb.debian.org (see the HEALTHCHECK below, which
-# uses the interpreter already present in the image instead of curl).
+# The base image lags the Debian security archive: take the fixed packages
+# (OpenSSL, glibc...). Not fatal: a build without access to the Debian mirrors
+# keeps the base image's packages. The CI build reached them on 2026-12-11
+# (maas-operator-backend 0.7.3, the same runners). The HEALTHCHECK below still
+# uses the interpreter rather than curl, so nothing else is installed.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    || echo "WARNING: apt-get upgrade failed, the base image's packages are kept" >&2; \
+    rm -rf /var/lib/apt/lists/*
 #
 # Bring in the pre-built distribution and install it.
 #
