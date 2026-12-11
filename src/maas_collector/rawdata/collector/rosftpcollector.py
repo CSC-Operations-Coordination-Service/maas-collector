@@ -123,7 +123,14 @@ class ReadOnlySFTPCollector(FileCollector):
             paramiko.Transport: paramiko object to interact with sftp server
         """
 
-        transport = paramiko.Transport((config.sftp_hostname, config.sftp_port))
+        # ServiceRequestingTransport, not Transport: it chooses the signature of an RSA
+        # key login from the server's server-sig-algs and, when the server sends none,
+        # signs with the key's own type (ssh-rsa), as paramiko 2 did. Transport then
+        # signs with rsa-sha2-512, which a server without RFC 8332 refuses: the DLR
+        # SFTP server (ProFTPD mod_sftp) of the rosftp interfaces, 2026-12-11.
+        transport = paramiko.ServiceRequestingTransport(
+            (config.sftp_hostname, config.sftp_port)
+        )
 
         # support keyfile auth
         if config.client_keyfile:

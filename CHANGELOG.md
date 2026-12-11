@@ -1,5 +1,21 @@
 # Changelog
 
+## Version 3.14.8
+
+Released 2026-12-11. A fix release: the `rosftp` collector can log in with paramiko 3.
+
+### Read-only SFTP collector
+
+- The publickey login signs with `ssh-rsa` when the server sends no `server-sig-algs`
+  (a server without RFC 8332), as paramiko 2 did, and keeps `rsa-sha2-512` with a server
+  that sends the list. On 3.14.6 and 3.14.7 the login signed with `rsa-sha2-512` either
+  way, and the DLR SFTP server of the `rosftp` interfaces (ProFTPD mod_sftp) refused it:
+  `Authentication (publickey) failed` (prod, 2026-12-11, rolled back to 3.14.1). The
+  3.14.7 entry says 3.5.1 "connects": it passes the key exchange, not the login.
+- The collector builds a `paramiko.ServiceRequestingTransport` (paramiko 3.2) instead of a
+  `Transport`. Checked against ProFTPD 1.3.6 and OpenSSH 9.2 in local containers, not
+  against DLR.
+
 ## Version 3.14.7
 
 Released 2026-12-11. A security release: 3.14.6 with a newer image, nothing else in the code.
