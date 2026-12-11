@@ -1,5 +1,17 @@
 # Changelog
 
+## Version 3.14.6
+
+Released 2026-12-11. A security release: 3.14.5 with newer dependencies, nothing else.
+
+### Dependencies
+
+- paramiko 2.8.0 → 3.5 (`paramiko>=3.4.0,<4`): Terrapin (CVE-2023-48795) and PYSEC-2022-166.
+  paramiko 3 drops the old SSH algorithms and DSA keys: a server that offers only those is
+  refused. It stays below 4, because `pysftp` 0.2.9 imports `paramiko.DSSKey`, removed in 4.
+- The image upgrades the setuptools bundled with the python image, which vendored
+  jaraco.context 5.3.0 and wheel 0.45.1 (GHSA-58pv-8j8x-9vj2, GHSA-8rrh-rw8j-w5fx).
+
 ## Version 3.14.5
 
 Released 2026-12-02.
