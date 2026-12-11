@@ -1,5 +1,19 @@
 # Changelog
 
+## Version 3.14.7
+
+Released 2026-12-11. A security release: 3.14.6 with a newer image, nothing else in the code.
+
+### Image
+
+- The images (collectors and the operator worker) move from Debian 12 (bookworm, OpenSSL 3.0)
+  to Debian 13 (trixie, OpenSSL 3.5), like the maas-cds image, and upgrade their packages from
+  the Debian security archive at build time (not fatal when the build cannot reach it).
+- paramiko stays on 3.x: paramiko 5, which fixes PYSEC-2026-2858 (RSA with SHA-1), cannot
+  connect to the DLR SFTP server of the `rosftp` interfaces, whose host key signs only with
+  `ssh-rsa` (checked 2026-12-11 from the `rosftp` node: 3.5.1 connects, 5.1.0 fails with
+  "no acceptable host key").
+
 ## Version 3.14.6
 
 Released 2026-12-11. A security release: 3.14.5 with newer dependencies, nothing else.
