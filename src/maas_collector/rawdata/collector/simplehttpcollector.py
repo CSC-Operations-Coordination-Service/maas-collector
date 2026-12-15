@@ -75,6 +75,12 @@ class SimpleHttpCollector(HttpCollector, HttpMixin):
         "links": SimpleHttpLinksImplementation,
     }
 
+    def report_name(self, config: SimpleHttpCollectorConfiguration, filename: str) -> str:
+        # links mode: the linked file's name, which dates it (a newer plan supersedes)
+        if config.protocol_version == "links":
+            return filename
+        return super().report_name(config, filename)
+
     @classmethod
     def build_probe_query(cls, config: SimpleHttpCollectorConfiguration):
         """Creation of a probe query to check if the SimpleHttp API is online
