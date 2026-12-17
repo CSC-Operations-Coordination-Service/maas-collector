@@ -3,7 +3,7 @@
 import dataclasses
 import json
 import logging
-from typing import Dict
+from typing import Dict, List, Sequence, Tuple
 import socket
 
 
@@ -11,13 +11,41 @@ from kombu import BrokerConnection, Exchange, Producer
 from kombu.common import maybe_declare
 from kombu.utils.url import maybe_sanitize_url
 
-from maas_model import MAASMessage
+from maas_model import MAASMessage, telemetry
+from maas_model.telemetry import metrics, semconv
 
+from maas_collector.rawdata.telemetry import MAX_GROUP_LINKS, node_name
 from maas_collector.queues.queues import (
     DEFAULT_PUBLISH_EXCHANGE_NAME,
     build_publish_exchange,
 )
 
+
+def _unique_contexts(contexts) -> list:
+    """span contexts without None and duplicates, order kept, capped"""
+    unique = []
+    for context in contexts:
+        if context is not None and context not in unique:
+            unique.append(context)
+            if len(unique) >= MAX_GROUP_LINKS:
+                break
+    return unique
+
+
+def _origin_baggage(entries):
+    """baggage naming the origin interfaces of the documents of a message
+
+    Args:
+        entries: (span context, origin) of each document of the message
+
+    Returns:
+        the baggage context manager, maas.origin.interface being the sorted
+        unique origins joined by commas
+    """
+    origins = sorted({origin for _, origin in entries if origin})
+    if not origins:
+        return telemetry.baggage()
+    return telemetry.baggage({semconv.ATTR_ORIGIN_INTERFACE: ",".join(origins)})
 
 
 def parse_chunk_config(json_dict: dict) -> dict:
@@ -104,6 +132,12 @@ class Messenger:
         # grouped messages, keyed by (exchange name, routing key): two
         # configurations may share a routing key and differ in exchange
         self.message_groups = {}
+
+        # (span context or None, origin interface) of the file that produced
+        # each buffered document, aligned with
+        # message_groups[...][model]["document_ids"] and keyed
+        # (exchange name, routing key, model name)
+        self._group_contexts: Dict[Tuple[str, str, str], List] = {}
 
         # Exchange instances by name, built on demand
         self._exchanges: Dict[str, Exchange] = {}
@@ -242,6 +276,15 @@ class Messenger:
         # not carry the field working.
         exchange_name = getattr(config, "exchange_name", "") or self.exchange_name
 
+        metrics.COLLECTOR_DOCUMENTS_ROUTED.add(
+            1,
+            {
+                "node": node_name(config),
+                "exchange": exchange_name,
+                "routing_key": config.routing_key,
+            },
+        )
+
         document_indices = [index] if index is not None else []
 
         if not config.routing_key in self.chunk_config:
@@ -277,6 +320,11 @@ class Messenger:
             info["document_ids"] = []
             info["document_indices"] = []
 
+        entries = self._group_contexts.setdefault(
+            (exchange_name, config.routing_key, config.model_name), []
+        )
+        entries.append((telemetry.current_span_context(), node_name(config)))
+
         info["document_ids"].append(document_id)
 
         if index is not None and index not in info["document_indices"]:
@@ -290,21 +338,32 @@ class Messenger:
                 chunk_size,
             )
 
-            # send the chunk
-            self.send_to_queue(
-                config.routing_key,
-                MAASMessage(
-                    document_class=config.model_name,
-                    document_ids=info["document_ids"][:chunk_size],
-                    document_indices=info["document_indices"][:chunk_size],
-                    pipeline=[self.pipeline_name],
-                ),
-                exchange_name=exchange_name,
-            )
+            # send the chunk, linked to exactly the files of its documents and
+            # carrying exactly their origins, whatever the current baggage is
+            chunk = entries[:chunk_size]
+            with _origin_baggage(chunk):
+                self.send_to_queue(
+                    config.routing_key,
+                    MAASMessage(
+                        document_class=config.model_name,
+                        document_ids=info["document_ids"][:chunk_size],
+                        document_indices=info["document_indices"][:chunk_size],
+                        pipeline=[self.pipeline_name],
+                    ),
+                    exchange_name=exchange_name,
+                    links=_unique_contexts(context for context, _ in chunk),
+                    new_trace=True,
+                )
 
             # remove the chunk
             del info["document_ids"][:chunk_size]
             del info["document_indices"][:chunk_size]
+            del entries[:chunk_size]
+
+        if not entries:
+            self._group_contexts.pop(
+                (exchange_name, config.routing_key, config.model_name), None
+            )
 
     def flush_message_groups(self):
         """clear the document identifier cache"""
@@ -315,21 +374,34 @@ class Messenger:
                 if not info["document_ids"]:
                     continue
 
-                self.send_to_queue(
-                    routing_key,
-                    MAASMessage(
-                        document_class=model_name,
-                        document_ids=info["document_ids"],
-                        document_indices=info["document_indices"],
-                        pipeline=[self.pipeline_name],
-                    ),
-                    exchange_name=exchange_name,
+                entries = self._group_contexts.get(
+                    (exchange_name, routing_key, model_name), ()
                 )
 
+                with _origin_baggage(entries):
+                    self.send_to_queue(
+                        routing_key,
+                        MAASMessage(
+                            document_class=model_name,
+                            document_ids=info["document_ids"],
+                            document_indices=info["document_indices"],
+                            pipeline=[self.pipeline_name],
+                        ),
+                        exchange_name=exchange_name,
+                        links=_unique_contexts(context for context, _ in entries),
+                        new_trace=True,
+                    )
+
         self.message_groups.clear()
+        self._group_contexts.clear()
 
     def send_to_queue(
-        self, routing_key: str, payload: MAASMessage, exchange_name: str = ""
+        self,
+        routing_key: str,
+        payload: MAASMessage,
+        exchange_name: str = "",
+        links: Sequence = (),
+        new_trace: bool = False,
     ):
         """send creation / update message to rabbitmq
 
@@ -338,6 +410,9 @@ class Messenger:
             payload (MAASMessage): payload containing document ids and indices
             exchange_name (str, optional): destination exchange. Defaults to the
                 messenger one.
+            links (Sequence, optional): span contexts linked to the publish span
+            new_trace (bool, optional): start the publish span as a new root
+                trace, for messages aggregating several origins
         """
         # Keep only unique index
         payload.document_indices = list(set(payload.document_indices))
@@ -359,27 +434,40 @@ class Messenger:
         json_body = json.dumps(body)
 
         try:
-            # resolve the producer first: _declare needs its channel
-            producer = self.producer
+            # the span opens first, so that a broker that cannot be reached, or
+            # an exchange that cannot be declared, counts as a failed publish
+            with telemetry.amqp.publish_span(
+                exchange.name,
+                routing_key,
+                message_id=payload.message_id,
+                document_count=len(payload.document_ids),
+                document_class=payload.document_class,
+                body_size=len(json_body),
+                links=links,
+                new_trace=new_trace,
+            ) as headers:
+                # resolve the producer first: _declare needs its channel
+                producer = self.producer
 
-            self._declare(exchange, producer.channel)
+                self._declare(exchange, producer.channel)
 
-            producer.publish(
-                json_body,
-                content_type="application/json",
-                exchange=exchange,
-                routing_key=routing_key,
-                delivery_mode="persistent",
-                mandatory=True,
-                retry=True,
-                priority=self.priority,
-                retry_policy={
-                    "interval_start": 0,  # First retry immediately,
-                    "interval_step": 2,  # then increase by 2s for every retry.
-                    "interval_max": 30,  # but don't exceed 30s between retries.
-                    "max_retries": self.max_retries,  # give up after X tries.
-                },
-            )
+                producer.publish(
+                    json_body,
+                    content_type="application/json",
+                    exchange=exchange,
+                    routing_key=routing_key,
+                    delivery_mode="persistent",
+                    mandatory=True,
+                    retry=True,
+                    priority=self.priority,
+                    headers=headers,
+                    retry_policy={
+                        "interval_start": 0,  # First retry immediately,
+                        "interval_step": 2,  # then increase by 2s for every retry.
+                        "interval_max": 30,  # but don't exceed 30s between retries.
+                        "max_retries": self.max_retries,  # give up after X tries.
+                    },
+                )
             self.logger.info(
                 "MSG %s PUBLISHED TO %s/%s %d %s",
                 payload.message_id,
@@ -416,7 +504,12 @@ class Messenger:
 
         for details
         """
-        if exception.args[1] == "NO_ROUTE":
+        args = getattr(exception, "args", ())
+        no_route = len(args) > 1 and args[1] == "NO_ROUTE"
+        telemetry.amqp.returned(
+            exchange, routing_key, "NO_ROUTE" if no_route else "other"
+        )
+        if no_route:
             self.logger.warning(
                 "AMQP exchange %s has no route for %s", exchange, routing_key
             )

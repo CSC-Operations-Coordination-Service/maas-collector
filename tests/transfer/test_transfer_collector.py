@@ -30,6 +30,7 @@ REPLAY_ARGV = [
 
 CONFIG = SimpleNamespace(
     model=SimpleNamespace(__name__="ProductA"),
+    model_name="ProductA",
     archive_rule=ArchiveRule.default("archive-a"),
     backup=None,
     routing_key="k",

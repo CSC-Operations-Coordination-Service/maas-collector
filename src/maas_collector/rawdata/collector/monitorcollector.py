@@ -17,6 +17,7 @@ from multiprocessing.pool import ThreadPool
 import requests
 
 from maas_model import datetime_to_zulu
+from maas_collector.rawdata.telemetry import declare_topology
 
 from maas_collector.rawdata.collector.journal import (
     JournalDocument,
@@ -333,6 +334,8 @@ class InterfaceMonitor(FileCollector, CredentialMixin):
 
     CONFIG_CLASS = InterfaceMonitorCollectorConfiguration
 
+    DECLARES_TOPOLOGY_AT_SETUP = False
+
     def __init__(
         self, args: CollectorArgs, monitor_config: InterfaceMonitorConfiguration
     ):
@@ -364,6 +367,9 @@ class InterfaceMonitor(FileCollector, CredentialMixin):
             for config in self.configs
             if config.interface_name == self.monitor_config.interface_name
         ]
+
+        # declared here, not by the base setup, so only the monitored ones appear
+        declare_topology(self)
 
         if not self.configs:
             raise ValueError(

@@ -32,7 +32,8 @@ from maas_collector.backup.named import (
 from opensearchpy.helpers import parallel_bulk
 from opensearchpy.connection.connections import connections as es_connections
 
-from maas_model import MAASRawDocument, MAASMessage
+from maas_model import MAASRawDocument, MAASMessage, telemetry
+from maas_model.telemetry import metrics, semconv
 
 from maas_collector.health import health
 from maas_collector.health.serverthread import ServerThread
@@ -51,8 +52,13 @@ from maas_collector.rawdata.configprovider import (
     validate_config_sources,
 )
 
-from maas_collector.rawdata.messenger import Messenger
+from maas_collector.rawdata.messenger import Messenger, _unique_contexts
 from maas_collector.rawdata.replay import ReplayArgs
+from maas_collector.rawdata.telemetry import (
+    collector_file_scope,
+    node_name,
+    setup_telemetry,
+)
 
 from maas_collector.rawdata.collector.credentialmixin import CredentialMixin
 from maas_collector.rawdata.collector.credentialprovider import VaultArgs
@@ -179,6 +185,9 @@ class CollectorArgs:
     config_refresh_period: int = 300
 
     config_store: ConfigStoreArgs = None
+
+    # send OpenTelemetry traces and metrics, MAAS_TELEMETRY also enables it
+    telemetry: bool = False
 
 
 @dataclasses.dataclass
@@ -382,6 +391,9 @@ class FileCollector(CredentialMixin):
 
     # publisher of the transfer requests of the archive, built on first use
     _transfer_requester = None
+    # False for a collector that declares its topology itself, once it has
+    # filtered its configurations
+    DECLARES_TOPOLOGY_AT_SETUP: typing.ClassVar[bool] = True
 
     def __init__(self, args: CollectorArgs):
         self.args = args
@@ -437,6 +449,11 @@ class FileCollector(CredentialMixin):
         )
 
         self._backup = None
+
+        # span contexts of the files collected since the last on_ingest_success
+        # or on_ingest_error, linked by the file message: an archive extracts
+        # several files
+        self._collect_span_contexts = []
 
         # action iterator reference so it can be found to be stopped
         self._action_iterator = None
@@ -701,6 +718,8 @@ class FileCollector(CredentialMixin):
         # load json configuration
         self.load_config()
 
+        setup_telemetry(self, declare=self.DECLARES_TOPOLOGY_AT_SETUP)
+
         # connect signal to exit gracefully
         signal.signal(signal.SIGINT, self.exit_gracefully)
         signal.signal(signal.SIGTERM, self.exit_gracefully)
@@ -792,114 +811,122 @@ class FileCollector(CredentialMixin):
         if self.args.force:
             force_update = self.args.force
 
-        # initialize action dictionnary generator
-        self._action_iterator = ActionIterator(
-            path,
-            config,
-            force_update=force_update,
-            report_name=report_name,
-            report_folder=report_folder,
-            iter_callback=iter_callback,
-            extra_fields=extra_fields,
-        )
+        with collector_file_scope(self, config, path) as scope:
+            # initialize action dictionnary generator
+            self._action_iterator = ActionIterator(
+                path,
+                config,
+                force_update=force_update,
+                report_name=report_name,
+                report_folder=report_folder,
+                iter_callback=iter_callback,
+                extra_fields=extra_fields,
+            )
 
-        self.action_iterator_errors = []
+            self.action_iterator_errors = []
 
-        # documents the archive is asked to transfer
-        archive_rule = getattr(config, "archive_rule", None)
-        indexed = []
+            # documents the archive is asked to transfer
+            archive_rule = getattr(config, "archive_rule", None)
+            indexed = []
 
-        try:
-            # feed parallel_bulk with action iterator
-            for success, info in parallel_bulk(
-                es_connections.get_connection(),
-                self._action_iterator,
-                refresh=True,
-                raise_on_exception=False,
-                request_timeout=self.args.es_timeout,
-            ):
-                self._healthcheck.tick()
+            try:
+                # feed parallel_bulk with action iterator
+                for success, info in parallel_bulk(
+                    es_connections.get_connection(),
+                    self._action_iterator,
+                    refresh=True,
+                    raise_on_exception=False,
+                    request_timeout=self.args.es_timeout,
+                ):
+                    self._healthcheck.tick()
 
-                if not success:
-                    self.logger.error("Error pushing to database: %s", info)
-                    self.on_document_error(path, config, info)
-                    continue
+                    if not success:
+                        self.logger.error("Error pushing to database: %s", info)
+                        self.on_document_error(path, config, info)
+                        scope.count("error")
+                        continue
 
-                document_id = info["index"]["_id"]
+                    document_id = info["index"]["_id"]
 
-                index = info["index"]["_index"]
-                result = info["index"]["result"]
+                    index = info["index"]["_index"]
+                    result = info["index"]["result"]
 
-                if result == "created":
-                    self.logger.info(
-                        "Created %s %s from %s", document_class_name, document_id, path
-                    )
-
-                    self._messenger.handle_message(config, document_id, index)
-                    if archive_rule is not None:
-                        indexed.append((document_id, index))
-                    if iter_callback:
-                        self._action_iterator.execute_callback(
-                            info["index"]["_index"], info["index"]["_id"]
+                    if result == "created":
+                        self.logger.info(
+                            "Created %s %s from %s", document_class_name, document_id, path
                         )
 
-                    self.on_document_insert(path, config, document_id)
+                        self._messenger.handle_message(config, document_id, index)
+                        if archive_rule is not None:
+                            indexed.append((document_id, index))
+                        if iter_callback:
+                            self._action_iterator.execute_callback(
+                                info["index"]["_index"], info["index"]["_id"]
+                            )
 
-                elif result == "updated":
-                    self.logger.info(
-                        "Updated %s %s from %s", document_class_name, document_id, path
-                    )
+                        self.on_document_insert(path, config, document_id)
+                        scope.count("created")
 
-                    self._messenger.handle_message(config, document_id, index)
-
-                    if archive_rule is not None:
-                        indexed.append((document_id, index))
-
-                    if iter_callback:
-                        self._action_iterator.execute_callback(
-                            info["index"]["_index"], info["index"]["_id"]
+                    elif result == "updated":
+                        self.logger.info(
+                            "Updated %s %s from %s", document_class_name, document_id, path
                         )
 
-                    self.on_document_update(path, config, document_id)
+                        self._messenger.handle_message(config, document_id, index)
 
+                        if archive_rule is not None:
+                            indexed.append((document_id, index))
+
+                        if iter_callback:
+                            self._action_iterator.execute_callback(
+                                info["index"]["_index"], info["index"]["_id"]
+                            )
+
+                        self.on_document_update(path, config, document_id)
+                        scope.count("updated")
+
+                    else:
+                        self.logger.error("Unexpected result: %s", result)
+            finally:
+                if self.args.force_message and self._action_iterator.unmodified_ids:
+                    # publish the untouched document identifier (hole filling)
+                    self.logger.info(
+                        "Notifiying %d unmodified documents from %s",
+                        len(self._action_iterator.unmodified_ids),
+                        path,
+                    )
+
+                    for document_id in self._action_iterator.unmodified_ids:
+                        self._messenger.handle_message(config, document_id)
+
+                for _ in self._action_iterator.unmodified_ids:
+                    scope.count("unmodified")
+                scope.document_count = self._action_iterator.document_count
+
+                if archive_rule is not None:
+                    # the transfer path only: the unchanged documents of a replay are
+                    # requested here, never sent again as product messages
+                    self.transfer_requester.documents_indexed(
+                        config, indexed, self._action_iterator.unmodified_documents
+                    )
+
+                if self._action_iterator.document_count == 0:
+                    self.logger.info("No data published to database from %s", path)
                 else:
-                    self.logger.error("Unexpected result: %s", result)
-        finally:
-            if self.args.force_message and self._action_iterator.unmodified_ids:
-                # publish the untouched document identifier (hole filling)
-                self.logger.info(
-                    "Notifiying %d unmodified documents from %s",
-                    len(self._action_iterator.unmodified_ids),
-                    path,
-                )
+                    self.logger.info(
+                        "%d documents published to database from %s",
+                        self._action_iterator.document_count,
+                        path,
+                    )
 
-                for document_id in self._action_iterator.unmodified_ids:
-                    self._messenger.handle_message(config, document_id)
+                # Should we backup all ?
+                if config.backup:
+                    self.backup_and_report(
+                        config, path, report_name, report_folder, product=product
+                    )
 
-            if archive_rule is not None:
-                # the transfer path only: the unchanged documents of a replay are
-                # requested here, never sent again as product messages
-                self.transfer_requester.documents_indexed(
-                    config, indexed, self._action_iterator.unmodified_documents
-                )
-
-            if self._action_iterator.document_count == 0:
-                self.logger.info("No data published to database from %s", path)
-            else:
-                self.logger.info(
-                    "%d documents published to database from %s",
-                    self._action_iterator.document_count,
-                    path,
-                )
-
-            # Should we backup all ?
-            if config.backup:
-                self.backup_and_report(
-                    config, path, report_name, report_folder, product=product
-                )
-
-            self.action_iterator_errors = self._action_iterator.action_iterator_errors
-            self._action_iterator = None
+                self.action_iterator_errors = self._action_iterator.action_iterator_errors
+                self._action_iterator = None
 
     def is_incomplete(self, batch: list) -> bool:
         """True when the reports of one file show it was not backed up, with an OK
@@ -1282,22 +1309,30 @@ class FileCollector(CredentialMixin):
                 # on_loop_start so overrides cannot skip it
                 self.check_config_changes()
 
-                # call template method
-                self.on_loop_start()
+                # measured from on_loop_start to on_loop_end, even on error
+                iteration_start = time.perf_counter()
+                try:
+                    # call template method
+                    self.on_loop_start()
 
-                # do the job
-                self.loop_body(path_list)
+                    # do the job
+                    self.loop_body(path_list)
 
-                self.post_loop()
+                    self.post_loop()
 
-                # flush remaining message chunks
-                self._flush_message_groups()
+                    # flush remaining message chunks
+                    self._flush_message_groups()
 
-                # close message bus connection
-                self._messenger.close()
+                    # close message bus connection
+                    self._messenger.close()
 
-                # call template method
-                self.on_loop_end()
+                    # call template method
+                    self.on_loop_end()
+                finally:
+                    metrics.COLLECTOR_LOOP_DURATION.record(
+                        time.perf_counter() - iteration_start,
+                        {"collector_type": type(self).__name__},
+                    )
 
                 # one-shot run with zero period
                 if self.should_stop_loop or self.args.watch_period == 0:
@@ -1333,7 +1368,10 @@ class FileCollector(CredentialMixin):
             self.stop_healthcheck()
             self.logger.info("Exiting run()")
             self.logger.debug(self.stats)
-            self._flush_message_groups()
+            try:
+                self._flush_message_groups()
+            finally:
+                telemetry.shutdown()
 
     def create_report(self, path: str, errors):
         """write an ingestion error report
@@ -1370,18 +1408,28 @@ class FileCollector(CredentialMixin):
             path (str): the file path
             config (_type_): the collector config
         """
+        links = _unique_contexts(self._collect_span_contexts)
+        self._collect_span_contexts.clear()
+
         if config.file_routing_key:
-            self._messenger.send_to_queue(
-                config.file_routing_key,
-                MAASMessage(
-                    document_class=config.model_name,
-                    document_ids=[os.path.basename(path)],
-                    pipeline=[self.__class__.__name__],
-                ),
-            )
+            options = {"links": links} if links else {}
+            # outside the file scope: the message names its origin itself
+            with telemetry.baggage(
+                {semconv.ATTR_ORIGIN_INTERFACE: node_name(config)}
+            ):
+                self._messenger.send_to_queue(
+                    config.file_routing_key,
+                    MAASMessage(
+                        document_class=config.model_name,
+                        document_ids=[os.path.basename(path)],
+                        pipeline=[self.__class__.__name__],
+                    ),
+                    **options,
+                )
 
     def on_ingest_error(self, path: str, config, error):
-        """Template method"""
+        """Template method: overrides call it, it forgets the collected files"""
+        self._collect_span_contexts.clear()
 
     def on_ingest_finish(self, path: str, errors):
         """Post-ingestion callback for the whole file"""

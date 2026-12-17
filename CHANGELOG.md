@@ -32,6 +32,28 @@
 - `s3_prefix` limits the listing to a key prefix, and `s3_move_to` moves an object
   (`ingested/{date}/` for example) once it is ingested. See
   [the S3 collector](s3collector.md#prefix-and-move-after-ingest).
+### Telemetry
+
+- The collectors can send OpenTelemetry traces and metrics over OTLP, with
+  `--telemetry` or `MAAS_TELEMETRY=1` and the new `telemetry` extra
+  (`pip install "maas-collector[telemetry]"`). It is off by default, and the collector
+  then behaves, logs and publishes as before. A `collect.file` span covers each
+  extracted file and carries the origin interface as baggage; a `publish <exchange>`
+  span covers each message, its trace context travelling in the AMQP headers, never in
+  the body, so the consuming engine continues the trace. A chunked message starts a new
+  trace linked to the files of its documents, and its baggage names the origin
+  interfaces of those documents. A message that cannot be published, broker down
+  included, is counted as an error. The `maas_collector_files`,
+  `_file_duration`, `_documents`, `_documents_routed` and `_loop_duration` metrics, the
+  published and returned message counters, the OpenSearch time per interface and the
+  flow-map topology (nodes and published routes) are recorded. Set
+  `OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318`,
+  `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, `MAAS_DEPLOYMENT={{.Service.Name}}` and
+  `MAAS_INSTANCE_ID={{.Service.Name}}.{{.Task.Slot}}` on the service. A replay run by
+  the operator worker gets `MAAS_INSTANCE_ID=<worker instance>-replay-<lane>`. See
+  `docs/telemetry.md`.
+- maas-collector requires the maas-model that follows 3.3.0: 3.3.0 does not have the
+  telemetry arguments the publisher passes, even when telemetry is off.
 
 ## Version 3.14.8
 
