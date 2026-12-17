@@ -27,6 +27,12 @@
   `maas-collector-journal`), so that a project can keep its own journal. Replays keep
   `maas-collector-replay-journal`.
 
+### S3 collector
+
+- `s3_prefix` limits the listing to a key prefix, and `s3_move_to` moves an object
+  (`ingested/{date}/` for example) once it is ingested. See
+  [the S3 collector](s3collector.md#prefix-and-move-after-ingest).
+
 ## Version 3.14.8
 
 Released 2026-12-11. A fix release: the `rosftp` collector can log in with paramiko 3.
